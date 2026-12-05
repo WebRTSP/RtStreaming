@@ -1,11 +1,71 @@
 #include "GstCameraStreamer.h"
 
+#include <algorithm>
+
+#include <glib.h>
 #include <gst/gst.h>
 
 #include <CxxPtr/GlibPtr.h>
+#include <CxxPtr/GstPtr.h>
+
+#include "Log.h"
 
 
 static const auto Log = GstRtStreamingLog;
+
+std::vector<GstDevicePtr> GstCameraStreamer::GetVideoDevices(bool all) noexcept
+{
+    g_autoptr(GstDeviceMonitor) monitor = gst_device_monitor_new();
+
+    if(all)
+        gst_device_monitor_set_show_all_devices(monitor, true);
+
+    g_autoptr(GstCaps) caps = gst_caps_from_string("video/x-raw; image/jpeg");
+    gst_device_monitor_add_filter(monitor, "Video/Source", caps);
+
+    std::vector<GstDevicePtr> outDevices;
+    g_autolist(GstDevice) devices = gst_device_monitor_get_devices(monitor);
+    g_list_foreach(
+        devices,
+        + [] (gpointer devicePtr, gpointer userData) {
+            GstDevice* device = static_cast<GstDevice*>(devicePtr);
+            std::vector<GstDevicePtr>& outDevices =
+                *static_cast<std::vector<GstDevicePtr>*>(userData);
+            outDevices.emplace_back(GST_DEVICE(gst_object_ref(device)));
+        },
+        &outDevices);
+
+    return outDevices;
+}
+
+GstDevicePtr GstCameraStreamer::GetPreferredVideoDevice() noexcept
+{
+    std::vector<GstDevicePtr> videoDevices = GetVideoDevices(false);
+    if(videoDevices.empty()) {
+        Log()->debug("Filtered device list is empty. Requesting all available devices");
+        videoDevices = GetVideoDevices(true);
+    }
+
+    if(videoDevices.empty()) {
+        Log()->info("No input video device found");
+        return nullptr;
+    }
+
+    std::stable_partition(
+        videoDevices.begin(),
+        videoDevices.end(),
+        [] (const GstDevicePtr& devicePtr) -> bool {
+            GstDevice* device = devicePtr.get();
+            GstStructurePtr properties(gst_device_get_properties(device));
+            gboolean isDefault;
+            if(gst_structure_get_boolean(properties.get(), "is-default", &isDefault))
+                return isDefault;
+
+            return false;
+        });
+
+    return std::move(videoDevices.front());
+}
 
 GstCameraStreamer::GstCameraStreamer(
     const std::optional<VideoResolution>& resolution,
@@ -19,68 +79,152 @@ GstCameraStreamer::GstCameraStreamer(
 {
 }
 
-bool GstCameraStreamer::prepare() noexcept
+bool GstCameraStreamer::isMjpegSupported(GstCaps* deviceCaps) const noexcept
 {
-    if(pipeline())
-        return true; // already prepared
+    GstCapsPtr mjpegCaps(gst_caps_from_string("image/jpeg"));
+    return gst_caps_can_intersect(mjpegCaps.get(), deviceCaps);
+}
 
-    const char* pipelineDesc;
-    if(_useHwEncoder) {
-        pipelineDesc =
-            "libcamerasrc ! "
-            "capsfilter name=cameraFilter ! "
-            "v4l2h264enc ! "
-            "capsfilter name=encoderFilter ! "
-            "rtph264pay pt=99 config-interval=-1 ! tee name = tee";
-    } else {
-        pipelineDesc =
-            "libcamerasrc ! "
-            "capsfilter name=cameraFilter ! "
-            "x264enc ! "
-            "capsfilter name=encoderFilter ! "
-            "rtph264pay pt=99 config-interval=-1 ! tee name = tee";
+bool GstCameraStreamer::isRawPreferable(GstCaps* deviceCaps) const noexcept
+{
+    if(!_resolution.has_value() || !_framerate.has_value())
+        return !isMjpegSupported(deviceCaps); // prefer mjpeg by default
+
+    GstCapsPtr rawCaps(
+        gst_caps_from_string(
+            std::format(
+                "video/x-raw, width={}, height={}, framerate={}/1",
+                _resolution->width,
+                _resolution->height,
+                _framerate.value()).c_str()));
+
+    return gst_caps_can_intersect(rawCaps.get(), deviceCaps);
+}
+
+bool GstCameraStreamer::isMjpegPreferable(GstCaps* deviceCaps) const noexcept
+{
+    if(!_resolution.has_value() || !_framerate.has_value())
+        return isMjpegSupported(deviceCaps); // prefer mjpeg by default
+
+    GstCapsPtr mjpegCaps(
+        gst_caps_from_string(
+            std::format(
+                "image/jpeg, width={}, height={}, framerate={}/1",
+                _resolution->width,
+                _resolution->height,
+                _framerate.value()).c_str()));
+
+    return gst_caps_can_intersect(mjpegCaps.get(), deviceCaps);
+}
+
+bool GstCameraStreamer::filterCaps(
+    GstBin* pipeline,
+    bool mjpegIn,
+    std::string_view defaultH264Level) noexcept
+{
+    GstElementPtr cameraFilterPtr(gst_bin_get_by_name(pipeline, "cameraFilter"));
+    GstElementPtr encoderFilterPtr(gst_bin_get_by_name(pipeline, "encoderFilter"));
+    if(!cameraFilterPtr || !encoderFilterPtr)
+        return false;
+
+    std::string cameraCaps = mjpegIn ?
+        "image/jpeg" :
+        "video/x-raw,interlace-mode=progressive";
+    if(_resolution.has_value()) {
+        cameraCaps += std::format(
+            ",width={},height={}",
+            _resolution->width,
+            _resolution->height);
     }
+    if(_framerate.has_value())
+        cameraCaps += std::format(",framerate={}/1", _framerate.value());
+    gst_util_set_object_arg(G_OBJECT(cameraFilterPtr.get()), "caps", cameraCaps.c_str());
+
+    std::string encodeCaps =
+        "video/x-h264,"
+        "profile=constrained-baseline";
+    if(_h264Level.has_value())
+        encodeCaps += std::format(",level={}", _h264Level.value());
+    else if(!defaultH264Level.empty())
+        encodeCaps += std::format(",level={}", defaultH264Level);
+    gst_util_set_object_arg(G_OBJECT(encoderFilterPtr.get()), "caps", encodeCaps.c_str());
+
+    return true;
+}
+
+bool GstCameraStreamer::prepare(GstDevice* device, bool useMjpeg) noexcept
+{
+    std::string transcodePipeline = "capsfilter name=cameraFilter ! ";
+
+    if(useMjpeg)
+        transcodePipeline += "jpegdec ! queue ! ";
+
+    std::string_view defaultH264Level;
+    GstElementFactoryPtr factoryPtr = MakeGstPtr(gst_element_factory_find("v4l2h264enc"));
+    if(_useHwEncoder && factoryPtr) {
+        transcodePipeline += "v4l2h264enc ! ";
+        defaultH264Level = "(string)4"; // v4l2h264enc needs explicit level
+    } else
+        transcodePipeline += "x264enc tune=zerolatency speed-preset=ultrafast ! ";
+
+    transcodePipeline +=
+        "queue ! "
+        "capsfilter name=encoderFilter ! "
+        "rtph264pay pt=99 config-interval=-1 ! tee name=tee";
 
     GError* parseError = nullptr;
-    GstElementPtr pipelinePtr(gst_parse_launch(pipelineDesc, &parseError));
+    GstElementPtr pipelinePtr(gst_parse_launch(transcodePipeline.c_str(), &parseError));
     GErrorPtr parseErrorPtr(parseError);
     if(parseError) {
         Log()->error("Failed to parse pipeline: {}", parseError->message);
         return false;
     }
 
-    GstElement* pipeline = pipelinePtr.get();
+    GstBin* pipeline = GST_BIN(pipelinePtr.get());
+
+    GstElementPtr cameraFilterPtr(gst_bin_get_by_name(pipeline, "cameraFilter"));
+    if(!cameraFilterPtr)
+        return false;
+
+    GstElementPtr source = MakeGstPtr(gst_device_create_element(device, nullptr));
+    if(!source) {
+        Log()->error("Failed to create video source element");
+        return false;
+    }
+    if(!gst_bin_add(GST_BIN(pipeline), source.get()))
+        return false;
+    if(!gst_element_link(source.get(), cameraFilterPtr.get()))
+        return false;
+
+    if(!filterCaps(pipeline, useMjpeg, defaultH264Level))
+        return false;
+
     GstElementPtr teePtr(gst_bin_get_by_name(GST_BIN(pipeline), "tee"));
-
-    GstElementPtr cameraFilterPtr(gst_bin_get_by_name(GST_BIN(pipeline), "cameraFilter"));
-    std::string cameraCaps =
-        "video/x-raw,"
-        "interlace-mode=(string)progressive";
-    if(_resolution) {
-        cameraCaps += ",width=" + std::to_string(_resolution->width);
-        cameraCaps += ",height=" + std::to_string(_resolution->height);
-    }
-    if(_framerate) {
-        cameraCaps += ",framerate=" + std::to_string(*_framerate) + "/1";
-    }
-    gst_util_set_object_arg(G_OBJECT(cameraFilterPtr.get()), "caps", cameraCaps.c_str());
-
-    GstElementPtr encoderFilterPtr(gst_bin_get_by_name(GST_BIN(pipeline), "encoderFilter"));
-    if(_h264Level) {
-        const std::string caps =
-            "video/x-h264,"
-            "profile=(string)constrained-baseline,"
-            "level=(string)" + _h264Level.value();
-        gst_util_set_object_arg(G_OBJECT(encoderFilterPtr.get()), "caps", caps.c_str());
-    } else {
-        gst_util_set_object_arg(
-            G_OBJECT(encoderFilterPtr.get()),
-            "caps",
-            "video/x-h264, profile=(string)constrained-baseline,level=(string)4");
-    }
+    if(!teePtr)
+        return false;
 
     setPipeline(std::move(pipelinePtr));
     setTee(teePtr.get());
 
     return true;
+}
+
+bool GstCameraStreamer::prepare() noexcept
+{
+    if(pipeline())
+        return true; // already prepared
+
+    GstDevicePtr preferredDevice = GetPreferredVideoDevice();
+    if(!preferredDevice)
+        return false;
+
+    GstCapsPtr deviceCaps(gst_device_get_caps(preferredDevice.get()));
+    if(isMjpegPreferable(deviceCaps.get()))
+        return prepare(preferredDevice.get(), true);
+    else if(isRawPreferable(deviceCaps.get()))
+        return prepare(preferredDevice.get(), false);
+    else {
+        Log()->info("The preferred video device can be used neither as a RAW source nor as an MJPEG source");
+        return false;
+    }
 }
