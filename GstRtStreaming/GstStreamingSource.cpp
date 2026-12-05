@@ -316,7 +316,7 @@ void GstStreamingSource::setTee(GstElement* tee) noexcept
 
     gst_bin_add(GST_BIN(pipeline), GST_ELEMENT(gst_object_ref(fakeSink)));
 
-    GstPadPtr teePadPtr(gst_element_get_request_pad(tee, "src_%u"));
+    GstPadPtr teePadPtr(gst_element_request_pad_simple(tee, "src_%u"));
     GstPadPtr fakeSinkPadPtr(gst_element_get_static_pad(fakeSink, "sink"));
     if(GST_PAD_LINK_OK != gst_pad_link(teePadPtr.get(), fakeSinkPadPtr.get())) {
         g_assert(false);

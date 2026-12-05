@@ -664,7 +664,7 @@ void GstWebRTCPeer2::internalPrepare() noexcept
                 GST_ELEMENT(gst_object_ref(rtcbin)),
                 nullptr);
 
-            GstPadPtr teeSrcPadPtr(gst_element_get_request_pad(tee, "src_%u"));
+            GstPadPtr teeSrcPadPtr(gst_element_request_pad_simple(tee, "src_%u"));
             GstPadPtr queueSinkPadPtr(gst_element_get_static_pad(queue, "sink"));
 
             if(GST_PAD_LINK_OK != gst_pad_link(teeSrcPadPtr.get(), queueSinkPadPtr.get())) {
@@ -672,7 +672,7 @@ void GstWebRTCPeer2::internalPrepare() noexcept
             }
 
             GstPadPtr queueSrcPadPtr(gst_element_get_static_pad(queue, "src"));
-            GstPadPtr rtcbinSinkPadPtr(gst_element_get_request_pad(rtcbin, "sink_%u"));
+            GstPadPtr rtcbinSinkPadPtr(gst_element_request_pad_simple(rtcbin, "sink_%u"));
 
             if(GST_PAD_LINK_OK != gst_pad_link(queueSrcPadPtr.get(), rtcbinSinkPadPtr.get())) {
                 g_assert(false);
