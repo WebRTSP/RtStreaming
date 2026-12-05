@@ -1,7 +1,5 @@
 #pragma once
 
-#include <functional>
-
 #include "CxxPtr/GstPtr.h"
 
 #include "GstWebRTCPeerBase.h"

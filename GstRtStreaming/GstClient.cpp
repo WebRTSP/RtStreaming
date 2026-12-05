@@ -1,6 +1,5 @@
 #include "GstClient.h"
 
-#include <cassert>
 #include <deque>
 
 #include <gst/gst.h>
@@ -10,8 +9,6 @@
 #include <CxxPtr/GlibPtr.h>
 #include <CxxPtr/GstPtr.h>
 #include <CxxPtr/GstWebRtcPtr.h>
-
-#include "LibGst.h"
 
 
 void GstClient::prepare(const WebRTCConfigPtr& webRTCConfig) noexcept

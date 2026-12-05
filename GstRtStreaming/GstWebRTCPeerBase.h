@@ -1,9 +1,5 @@
 #pragma once
 
-#include <functional>
-#include <deque>
-#include <optional>
-
 #include "CxxPtr/GstPtr.h"
 
 #include "../WebRTCPeer.h"

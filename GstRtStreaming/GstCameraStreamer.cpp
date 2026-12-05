@@ -1,17 +1,8 @@
 #include "GstCameraStreamer.h"
 
-#include <cassert>
-
 #include <gst/gst.h>
-#include <gst/pbutils/pbutils.h>
-#include <gst/webrtc/rtptransceiver.h>
 
 #include <CxxPtr/GlibPtr.h>
-#include <CxxPtr/GstPtr.h>
-
-#include "LibGst.h"
-#include "Helpers.h"
-#include "Log.h"
 
 
 static const auto Log = GstRtStreamingLog;

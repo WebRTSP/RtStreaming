@@ -1,7 +1,5 @@
 #include "GstTestStreamer.h"
 
-#include <cassert>
-
 #include <gst/gst.h>
 #include <gst/pbutils/pbutils.h>
 #include <gst/webrtc/rtptransceiver.h>

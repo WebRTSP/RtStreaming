@@ -1,7 +1,5 @@
 #pragma once
 
-#include <functional>
-
 #include <gst/webrtc/webrtc_fwd.h>
 
 #include "CxxPtr/GstPtr.h"

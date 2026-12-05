@@ -1,8 +1,5 @@
 #pragma once
 
-#include <memory>
-#include <functional>
-
 #include "../WebRTCPeer.h"
 
 #include "GstWebRTCPeer.h"
