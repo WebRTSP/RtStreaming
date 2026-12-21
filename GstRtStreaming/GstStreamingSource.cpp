@@ -312,7 +312,7 @@ void GstStreamingSource::setTee(GstElement* tee) noexcept
 
     _fakeSinkPtr.reset(gst_element_factory_make("fakesink", nullptr));
     GstElement* fakeSink = _fakeSinkPtr.get();
-    g_object_set(fakeSink, "sync", TRUE, NULL);
+    g_object_set(fakeSink, "sync", TRUE, "async", FALSE, NULL);
 
     gst_bin_add(GST_BIN(pipeline), GST_ELEMENT(gst_object_ref(fakeSink)));
 
