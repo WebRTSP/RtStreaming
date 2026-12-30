@@ -92,5 +92,15 @@ private:
 
 struct GstStreamingSource::Callbacks
 {
-    virtual void onLastPeerDetached(GstStreamingSource*, const std::string& id) noexcept {};
+    virtual void onPeerAttached(
+        GstStreamingSource*,
+        const std::string& id,
+        unsigned peerCount) noexcept {};
+    virtual void onPeerDetached(
+        GstStreamingSource*,
+        const std::string& id,
+        unsigned peerCount) noexcept {};
+    virtual void onLastPeerDetached(
+        GstStreamingSource*,
+        const std::string& id) noexcept {};
 };

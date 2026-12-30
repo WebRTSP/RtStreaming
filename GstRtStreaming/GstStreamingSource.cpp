@@ -220,13 +220,23 @@ void GstStreamingSource::onTeeAvailable(GstElement* tee) noexcept
 
 void GstStreamingSource::onTeePadAdded() noexcept
 {
-    if(hasPeers())
+    const unsigned peerCount = this->peerCount();
+    if(peerCount > 0) {
+        if(_callbacks)
+            _callbacks->onPeerAttached(this, _streamerId, peerCount);
+
         onPeerAttached();
+    }
 }
 
 void GstStreamingSource::onTeePadRemoved() noexcept
 {
-    if(!hasPeers()) // only fakesink is linked
+    const unsigned peerCount = this->peerCount();
+
+    if(_callbacks)
+        _callbacks->onPeerDetached(this, _streamerId, peerCount);
+
+    if(peerCount == 0) // only fakesink is linked
         onLastPeerDetached();
 }
 
@@ -345,6 +355,9 @@ void GstStreamingSource::onPeerAttached() noexcept
     gst_element_get_state(pipeline, &state, nullptr, 0);
     if(state != GST_STATE_PLAYING)
         play();
+
+    if(_callbacks)
+        _callbacks->onPeerAttached(this, _streamerId, peerCount());
 }
 
 void GstStreamingSource::onLastPeerDetached() noexcept
