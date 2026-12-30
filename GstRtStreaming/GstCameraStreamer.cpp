@@ -4,6 +4,7 @@
 
 #include <glib.h>
 #include <gst/gst.h>
+#include <gst/video/videooverlay.h>
 
 #include <CxxPtr/GlibPtr.h>
 #include <CxxPtr/GstPtr.h>
@@ -193,28 +194,34 @@ bool GstCameraStreamer::filterCaps(
     return true;
 }
 
-bool GstCameraStreamer::prepare(GstDevice* device, bool useMjpeg) noexcept
+bool GstCameraStreamer::preparePipeline(GstDevice* device, bool useMjpeg) noexcept
 {
-    std::string transcodePipeline = "capsfilter name=cameraFilter ! ";
+    std::string pipelineDesc = "capsfilter name=cameraFilter ! ";
 
     if(useMjpeg)
-        transcodePipeline += "jpegdec ! queue ! ";
+        pipelineDesc += "jpegdec ! ";
+
+    pipelineDesc += " tee name=previewTee ! queue ! valve name=streamingValve drop=true ! ";
 
     std::string_view defaultH264Level;
     GstElementFactoryPtr factoryPtr = MakeGstPtr(gst_element_factory_find("v4l2h264enc"));
     if(_useHwEncoder && factoryPtr) {
-        transcodePipeline += "v4l2h264enc ! ";
+        pipelineDesc += "v4l2h264enc ! ";
         defaultH264Level = "(string)4"; // v4l2h264enc needs explicit level
     } else
-        transcodePipeline += "x264enc tune=zerolatency speed-preset=ultrafast ! ";
+        pipelineDesc += "x264enc tune=zerolatency speed-preset=ultrafast ! ";
 
-    transcodePipeline +=
+    pipelineDesc +=
         "queue ! "
         "capsfilter name=encoderFilter ! "
         "rtph264pay pt=99 config-interval=-1 ! tee name=tee";
 
+    pipelineDesc +=
+        "\npreviewTee. ! queue ! valve name=previewValve drop=true ! "
+        "videoconvert ! appsink name=appSink async=false leaky-type=downstream";
+
     GError* parseError = nullptr;
-    GstElementPtr pipelinePtr(gst_parse_launch(transcodePipeline.c_str(), &parseError));
+    GstElementPtr pipelinePtr(gst_parse_launch(pipelineDesc.c_str(), &parseError));
     GErrorPtr parseErrorPtr(parseError);
     if(parseError) {
         Log()->error("Failed to parse pipeline: {}", parseError->message);
@@ -247,25 +254,144 @@ bool GstCameraStreamer::prepare(GstDevice* device, bool useMjpeg) noexcept
     setPipeline(std::move(pipelinePtr));
     setTee(teePtr.get());
 
+    play();
+
     return true;
 }
 
-bool GstCameraStreamer::prepare() noexcept
+bool GstCameraStreamer::preparePipeline() noexcept
 {
     if(pipeline())
         return true; // already prepared
 
     GstDevicePtr preferredDevice = GetPreferredVideoDevice();
     if(!preferredDevice)
-        return false;
+        return false; // FIXME! it's required to notify about missing webcams
 
     GstCapsPtr deviceCaps(gst_device_get_caps(preferredDevice.get()));
     if(isMjpegPreferable(deviceCaps.get()))
-        return prepare(preferredDevice.get(), true);
+        return preparePipeline(preferredDevice.get(), true);
     else if(isRawPreferable(deviceCaps.get()))
-        return prepare(preferredDevice.get(), false);
+        return preparePipeline(preferredDevice.get(), false);
     else {
         Log()->info("The preferred video device can be used neither as a RAW source nor as an MJPEG source");
         return false;
     }
+}
+
+bool GstCameraStreamer::prepare() noexcept
+{
+    if(_streamingActivated)
+        return true;
+
+    if(!preparePipeline())
+        return false;
+
+    GstElementPtr streamingValvePtr(gst_bin_get_by_name(GST_BIN(pipeline()), "streamingValve"));
+    if(!streamingValvePtr)
+        return false;
+
+    g_object_set(streamingValvePtr.get(), "drop", FALSE, nullptr);
+
+    _streamingActivated = true;
+
+    return true;
+}
+
+void GstCameraStreamer::maybeCleanup() noexcept
+{
+    if(!pipeline()) {
+        assert(!_previewActivated && !_streamingActivated);
+        return;
+    }
+
+    if(!_streamingActivated && !_previewActivated)
+        GstStreamingSource::cleanup();
+}
+
+void GstCameraStreamer::cleanup() noexcept
+{
+    if(!pipeline()) {
+        assert(!_previewActivated && !_streamingActivated);
+        return;
+    }
+
+    GstElementPtr streamingValvePtr(gst_bin_get_by_name(GST_BIN(pipeline()), "streamingValve"));
+    assert(streamingValvePtr);
+    if(streamingValvePtr)
+        g_object_set(streamingValvePtr.get(), "drop", TRUE, nullptr);
+
+    _streamingActivated = false;
+
+    maybeCleanup();
+}
+
+bool GstCameraStreamer::activatePreview(
+    std::shared_ptr<RenderDelegate>&& renderDelegate) noexcept
+{
+    if(!renderDelegate)
+        return false;
+
+    assert(!_previewActivated);
+    if(_previewActivated)
+        return false;
+
+    if(!preparePipeline())
+        return false;
+
+    GstElementPtr appSinkPtr(gst_bin_get_by_name(GST_BIN(pipeline()), "appSink"));
+    if(!appSinkPtr || !GST_APP_SINK(appSinkPtr.get()))
+        return false;
+
+    GstElementPtr previewValvePtr(gst_bin_get_by_name(GST_BIN(pipeline()), "previewValve"));
+    if(!previewValvePtr)
+        return false;
+
+    struct CallbackContext
+    {
+        std::shared_ptr<RenderDelegate> renderDelegate;
+    };
+    GstAppSinkSimpleCallbacksPtr callbacksPtr(gst_app_sink_simple_callbacks_new());
+    gst_app_sink_simple_callbacks_set_new_sample(
+        callbacksPtr.get(),
+        + [] (GstAppSink* appSink, gpointer userData) -> GstFlowReturn {
+            CallbackContext& context = *static_cast<CallbackContext*>(userData);
+            while(GstSample* sample = gst_app_sink_try_pull_sample(appSink, 0)) {
+                GstCaps* caps = gst_sample_get_caps(sample);
+                GstBuffer* buffer = gst_sample_get_buffer(sample);
+                context.renderDelegate->render(caps, buffer);
+                gst_sample_unref(sample);
+            }
+            return GST_FLOW_OK;
+        },
+        new CallbackContext { std::move(renderDelegate) },
+        [] (gpointer userData) { delete static_cast<CallbackContext*>(userData); });
+    gst_app_sink_set_simple_callbacks(GST_APP_SINK(appSinkPtr.get()), callbacksPtr.release());
+    _previewActivated = true;
+
+    g_object_set(previewValvePtr.get(), "drop", FALSE, nullptr);
+
+    return true;
+}
+
+void GstCameraStreamer::deactivatePreview() noexcept
+{
+    if(!pipeline()) {
+        assert(!_previewActivated && !_streamingActivated);
+        return;
+    }
+
+    GstElementPtr previewValvePtr(gst_bin_get_by_name(GST_BIN(pipeline()), "previewValve"));
+    assert(previewValvePtr);
+    if(previewValvePtr)
+        g_object_set(previewValvePtr.get(), "drop", TRUE, nullptr);
+
+    GstElementPtr appSinkPtr(gst_bin_get_by_name(GST_BIN(pipeline()), "appSink"));
+    assert(appSinkPtr && GST_APP_SINK(appSinkPtr.get()));
+    if(appSinkPtr && GST_APP_SINK(appSinkPtr.get()))
+        gst_app_sink_set_simple_callbacks(GST_APP_SINK(appSinkPtr.get()), nullptr);
+
+    _previewActivated = false;
+
+    maybeCleanup();
 }
