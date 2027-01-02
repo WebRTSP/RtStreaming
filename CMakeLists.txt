@@ -37,21 +37,6 @@ if(NOT DEFINED GSTREAMER_ROOT)
     endif()
 endif()
 
-if(ANDROID)
-    cmake_path(CONVERT "$ENV{PKG_CONFIG_PATH}" TO_NATIVE_PATH_LIST PKG_CONFIG_PATH NORMALIZE)
-
-    list(APPEND PKG_CONFIG_PATH
-        "${GSTREAMER_ROOT}/lib/pkgconfig"
-        "${GSTREAMER_ROOT}/lib/gstreamer-1.0/pkgconfig"
-    )
-
-    list(REMOVE_DUPLICATES PKG_CONFIG_PATH)
-
-    cmake_path(CONVERT "${PKG_CONFIG_PATH}" TO_NATIVE_PATH_LIST PKG_CONFIG_PATH)
-
-    set(ENV{PKG_CONFIG_PATH} "${PKG_CONFIG_PATH}")
-endif()
-
 add_subdirectory(deps/CxxPtr)
 add_subdirectory(GstRtStreaming)
 if(ONVIF_SUPPORT)

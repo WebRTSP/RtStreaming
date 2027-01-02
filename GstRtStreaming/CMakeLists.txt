@@ -19,6 +19,21 @@ else()
     pkg_search_module(SPDLOG REQUIRED spdlog)
 endif()
 
+if(ANDROID)
+    cmake_path(CONVERT "$ENV{PKG_CONFIG_PATH}" TO_NATIVE_PATH_LIST PKG_CONFIG_PATH NORMALIZE)
+
+    list(APPEND PKG_CONFIG_PATH
+        "${GSTREAMER_ROOT}/lib/pkgconfig"
+        "${GSTREAMER_ROOT}/lib/gstreamer-1.0/pkgconfig"
+    )
+
+    list(REMOVE_DUPLICATES PKG_CONFIG_PATH)
+
+    cmake_path(CONVERT "${PKG_CONFIG_PATH}" TO_NATIVE_PATH_LIST PKG_CONFIG_PATH)
+
+    set(ENV{PKG_CONFIG_PATH} "${PKG_CONFIG_PATH}")
+endif()
+
 if(WIN32)
     set(GSTREAMER_INCLUDE_DIRS
         "${GSTREAMER_ROOT}/include"
