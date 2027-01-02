@@ -1,6 +1,7 @@
 #include "GstCameraStreamer.h"
 
 #include <algorithm>
+#include <array>
 
 #include <glib.h>
 #include <gst/gst.h>
